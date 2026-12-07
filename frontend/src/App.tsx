@@ -11,7 +11,7 @@ const pages = {
  request: {label:'New request', title:'Keep your branch stocked.', description:'Send a request for owner approval. Stock is deducted only after acceptance.', icon:ShoppingBag},
  history: {label:'Request history', title:'Every request, in one place.', description:'Review pending requests, accept or refuse them, and download your workbook for WPS or Excel.', icon:ClipboardList},
  stock: {label:'Owner stock', title:'Your shared stock.', description:'Set starting counts, add deliveries and manage new products.', icon:Store},
- weekly: {label:'Weekly Summary', title:'Bourj Hammoud weekly summary', description:'Review requests and stock taken by category and item.', icon:CalendarDays},
+ weekly: {label:'Summary', title:'Bourj Hammoud summary', description:'Review requests and stock taken by category and item.', icon:CalendarDays},
  fridge: {label:'Fridge Counting', title:'Bourj Hammoud fridge counting', description:'Record fridge counts and see weekly sales in LBP.', icon:Calculator},
 };
 type View = keyof typeof pages;

@@ -1,3 +1,4 @@
+import {useState} from 'react';
 import FridgeSales from './FridgeSales';
 
 type RequestRow = {
@@ -23,27 +24,29 @@ export function calendarDay(date: Date) {
  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
 }
 
+const monthLabel = new Intl.DateTimeFormat('en-GB', {timeZone: 'UTC', month: 'long', year: 'numeric'});
+
 const day = 86_400_000;
 export function weekStart(date: Date) {
  const civil = calendarDay(date);
  return civil - ((new Date(civil).getUTCDay() + 6) % 7) * day;
 }
 
-export function summarize(rows: RequestRow[], start: number) {
+export function summarize(rows: RequestRow[], start: number, end = start + 7 * day) {
  const totals = {Pending: 0, Accepted: 0, Refused: 0};
  const categories = new Map<string, Map<string, {name: string; requested: number; taken: number}>>();
- const inWeek = (value: string) => {
+ const inPeriod = (value: string) => {
   const timestamp = new Date(value);
   if (!Number.isFinite(timestamp.getTime())) return false;
   const civil = calendarDay(timestamp);
-  return civil >= start && civil < start + 7 * day;
+  return civil >= start && civil < end;
  };
 
  for (const row of rows) {
   if (row.branch !== branch) continue;
-  const requested = row.type === 'Request' && inWeek(row.createdAt);
-  const taken = (row.type === 'Request' && row.status === 'Accepted' && inWeek(row.decidedAt || row.createdAt))
-   || (row.type === 'Taken from stock' && inWeek(row.createdAt));
+  const requested = row.type === 'Request' && inPeriod(row.createdAt);
+  const taken = (row.type === 'Request' && row.status === 'Accepted' && inPeriod(row.decidedAt || row.createdAt))
+   || (row.type === 'Taken from stock' && inPeriod(row.createdAt));
   if (!requested && !taken) continue;
   if (requested) totals[statuses.find(value => value === row.status) ?? 'Pending']++;
   for (const item of row.items) {
@@ -71,13 +74,37 @@ export default function BourjHammoudReport({rows, catalog, view, weeksBack, setW
  setWeeksBack: (weeks: number) => void;
  onLoginRequired: () => void;
 }) {
- const start = weekStart(new Date()) - weeksBack * 7 * day;
- const {totals, categories} = summarize(rows, start);
- return <section className="identity stocktable weekly-summary" aria-label={view==='weekly'?'Weekly summary':'Fridge counts'}>
+ const [period, setPeriod] = useState<'week'|'month'>('week');
+ const [monthsBack, setMonthsBack] = useState(0);
+ const isSummary = view === 'weekly';
+ const monthly = isSummary && period === 'month';
+ const today = new Date(calendarDay(new Date()));
+ const year = today.getUTCFullYear(), month = today.getUTCMonth() - monthsBack;
+ const start = monthly ? Date.UTC(year, month, 1) : weekStart(new Date()) - weeksBack * 7 * day;
+ const end = monthly ? Date.UTC(year, month + 1, 1) : start + 7 * day;
+ const {totals, categories} = summarize(rows, start, end);
+ const offset = monthly ? monthsBack : weeksBack;
+ const setOffset = monthly ? setMonthsBack : setWeeksBack;
+ const unit = monthly ? 'month' : 'week';
+ const dateKey = new Date(start).toISOString().slice(0,10);
+ const exportUrl = monthly ? '/api/summary-export?period=month' : '/api/summary-export?week=' + dateKey;
+ const periodLabel = monthly ? monthLabel.format(start) : label.format(start) + ' – ' + label.format(end - day);
+ return <section className="identity stocktable weekly-summary" aria-label={isSummary?'Summary':'Fridge counts'}>
+  {isSummary && <div className="historytoolbar">
+   <label className="filter">Period
+    <select value={period} onChange={event=>setPeriod(event.target.value==='month'?'month':'week')}>
+     <option value="week">Weekly</option>
+     <option value="month">Monthly</option>
+    </select>
+   </label>
+   <a className="download" href={exportUrl}>Download for WPS</a>
+   <a className="download" href={exportUrl}>Download for Excel</a>
+  </div>}
+  {monthly && <p>The download includes one worksheet per month.</p>}
   <div className="weekly-controls">
-   <button type="button" className="refresh" onClick={() => setWeeksBack(weeksBack + 1)}>Previous week</button>
-   <strong aria-live="polite">{label.format(start)} – {label.format(start + 6 * day)}</strong>
-   <button type="button" className="refresh" disabled={weeksBack === 0} onClick={() => setWeeksBack(weeksBack - 1)}>Next week</button>
+   <button type="button" className="refresh" onClick={() => setOffset(offset + 1)}>Previous {unit}</button>
+   <strong aria-live="polite">{periodLabel}</strong>
+   <button type="button" className="refresh" disabled={offset === 0} onClick={() => setOffset(offset - 1)}>Next {unit}</button>
   </div>
   {view==='weekly'?<WeeklyBranchSummary totals={totals} categories={categories}/>:<FridgeSales
    key={start} week={new Date(start).toISOString().slice(0,10)} catalog={catalog}
@@ -90,7 +117,7 @@ function WeeklyBranchSummary({totals,categories}:ReturnType<typeof summarize>) {
  return <>
   <p>Requests count on the day submitted. Units taken count on the day stock was deducted. Dates use Beirut time.</p>
   <p>{totals.Pending + totals.Accepted + totals.Refused} requests · {totals.Pending} pending · {totals.Accepted} accepted · {totals.Refused} refused</p>
-  {categories.length === 0 ? <p>No requests or stock deductions this week.</p> :
+  {categories.length === 0 ? <p>No requests or stock deductions in this period.</p> :
    <div className="tablewrap"><table>
     <thead><tr><th scope="col">Item</th><th scope="col">Units requested</th><th scope="col">Units taken</th></tr></thead>
     {categories.map(category => <tbody key={category.name}>

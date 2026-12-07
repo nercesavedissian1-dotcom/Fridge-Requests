@@ -1,6 +1,6 @@
 import io,json,os,secrets,sqlite3,hmac
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from flask import Flask,request,jsonify,send_file,session,send_from_directory
 from openpyxl import Workbook
@@ -114,6 +114,94 @@ def export():
    for col in ws.columns:ws.column_dimensions[col[0].column_letter].width=26
  output=io.BytesIO();wb.save(output);output.seek(0)
  return send_file(output,as_attachment=True,download_name='branch-requests.xlsx',mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',max_age=0)
+
+@app.get('/api/summary-export')
+def summary_export():
+ if not session.get('owner'):
+  return jsonify(error='Owner login required.'),401
+
+ monthly=request.args.get('period')=='month'
+ beirut=ZoneInfo('Asia/Beirut')
+ if not monthly:
+  try:
+   week=request.args.get('week','')
+   start=datetime.strptime(week,'%Y-%m-%d').date()
+   if start.weekday()!=0 or start.isoformat()!=week:
+    raise ValueError
+   end=start+timedelta(days=7)
+  except (ValueError,OverflowError):
+   return jsonify(error='Select a Monday to start the week.'),400
+
+ branch='Bourj Hammoud'
+ with connect() as c:
+  requests=list(c.execute('SELECT createdAt,decidedAt,status,items FROM requests WHERE branch=?',(branch,)))
+  collections=list(c.execute('SELECT createdAt,items FROM collections WHERE branch=?',(branch,)))
+
+ periods={}
+ def period_for(timestamp):
+  date=datetime.fromisoformat(timestamp).astimezone(beirut).date()
+  if monthly:
+   return date.strftime('%Y-%m')
+  return week if start<=date<end else None
+
+ def bucket(key):
+  return periods.setdefault(key,({'Pending':0,'Accepted':0,'Refused':0},{}))
+
+ bucket(datetime.now(beirut).strftime('%Y-%m') if monthly else week)
+
+ def add_items(key,items,column):
+  if key is None:
+   return
+  _, totals=bucket(key)
+  for item in json.loads(items):
+   quantities=totals.setdefault(item['category'],{}).setdefault(item['name'],[0,0])
+   quantities[column]+=item['quantity']
+
+ for row in requests:
+  key=period_for(row['createdAt'])
+  if key is not None:
+   statuses,_=bucket(key)
+   status=row['status'] if row['status'] in statuses else 'Pending'
+   statuses[status]+=1
+   add_items(key,row['items'],0)
+  if row['status']=='Accepted':
+   add_items(period_for(row['decidedAt'] or row['createdAt']),row['items'],1)
+ for row in collections:
+  add_items(period_for(row['createdAt']),row['items'],1)
+
+ wb=Workbook()
+ wb.remove(wb.active)
+ for period,(statuses,categories) in sorted(periods.items()):
+  ws=wb.create_sheet(period)
+  ws.append([branch,period])
+  ws.append(['Requests','Pending','Accepted','Refused'])
+  ws.append([sum(statuses.values()),*statuses.values()])
+  ws.append([])
+  ws.append(['Category','Item','Units requested','Units taken'])
+  for category,items in sorted(categories.items()):
+   ws.append([category,'Category total',sum(q[0] for q in items.values()),sum(q[1] for q in items.values())])
+   for name,quantities in sorted(items.items()):
+    ws.append([category,name,*quantities])
+  for row in ws:
+   for cell in row:
+    if isinstance(cell.value,str):
+     cell.data_type='s'
+    if cell.row in (2,5):
+     cell.font=Font(bold=True)
+     cell.fill=PatternFill('solid',fgColor='DCEDE6')
+  ws.freeze_panes='C6'
+  for column,width in zip('ABCD',(23,36,20,16)):
+   ws.column_dimensions[column].width=width
+
+ filename='bourj-hammoud-monthly-summary.xlsx' if monthly else f'bourj-hammoud-weekly-summary-{week}.xlsx'
+ output=io.BytesIO()
+ wb.save(output)
+ output.seek(0)
+ response=send_file(output,as_attachment=True,download_name=filename,
+  mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+ response.cache_control.no_store=True
+ return response
+
 
 @app.get('/')
 def index():return send_from_directory(app.static_folder,'index.html')
