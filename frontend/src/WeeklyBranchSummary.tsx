@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {branches} from './catalog';
 import FridgeSales from './FridgeSales';
 
 type RequestRow = {
@@ -9,7 +10,7 @@ type RequestRow = {
  decidedAt?: string;
  items: {name: string; category: string; quantity: number}[];
 };
-const branch = 'Bourj Hammoud';
+const fridgeBranch = 'Bourj Hammoud';
 const statuses = ['Pending', 'Accepted', 'Refused'] as const;
 const beirutDay = new Intl.DateTimeFormat('en-CA', {
  timeZone: 'Asia/Beirut', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -32,7 +33,7 @@ export function weekStart(date: Date) {
  return civil - ((new Date(civil).getUTCDay() + 6) % 7) * day;
 }
 
-export function summarize(rows: RequestRow[], start: number, end = start + 7 * day) {
+export function summarize(rows: RequestRow[], start: number, end = start + 7 * day, branch = fridgeBranch) {
  const totals = {Pending: 0, Accepted: 0, Refused: 0};
  const categories = new Map<string, Map<string, {name: string; requested: number; taken: number}>>();
  const inPeriod = (value: string) => {
@@ -74,6 +75,7 @@ export default function BourjHammoudReport({rows, catalog, view, weeksBack, setW
  setWeeksBack: (weeks: number) => void;
  onLoginRequired: () => void;
 }) {
+ const [selectedBranch, setSelectedBranch] = useState<string>(fridgeBranch);
  const [period, setPeriod] = useState<'week'|'month'>('week');
  const [monthsBack, setMonthsBack] = useState(0);
  const isSummary = view === 'weekly';
@@ -82,15 +84,23 @@ export default function BourjHammoudReport({rows, catalog, view, weeksBack, setW
  const year = today.getUTCFullYear(), month = today.getUTCMonth() - monthsBack;
  const start = monthly ? Date.UTC(year, month, 1) : weekStart(new Date()) - weeksBack * 7 * day;
  const end = monthly ? Date.UTC(year, month + 1, 1) : start + 7 * day;
- const {totals, categories} = summarize(rows, start, end);
+ const {totals, categories} = summarize(rows, start, end, isSummary ? selectedBranch : fridgeBranch);
  const offset = monthly ? monthsBack : weeksBack;
  const setOffset = monthly ? setMonthsBack : setWeeksBack;
  const unit = monthly ? 'month' : 'week';
  const dateKey = new Date(start).toISOString().slice(0,10);
- const exportUrl = monthly ? '/api/summary-export?period=month' : '/api/summary-export?week=' + dateKey;
+ const exportParams = new URLSearchParams({branch: selectedBranch});
+ if (monthly) exportParams.set('period', 'month');
+ else exportParams.set('week', dateKey);
+ const exportUrl = '/api/summary-export?' + exportParams.toString();
  const periodLabel = monthly ? monthLabel.format(start) : label.format(start) + ' – ' + label.format(end - day);
  return <section className="identity stocktable weekly-summary" aria-label={isSummary?'Summary':'Fridge counts'}>
   {isSummary && <div className="historytoolbar">
+   <label className="filter">Branch
+    <select value={selectedBranch} onChange={event=>setSelectedBranch(event.target.value)}>
+     {branches.map(branch=><option key={branch}>{branch}</option>)}
+    </select>
+   </label>
    <label className="filter">Period
     <select value={period} onChange={event=>setPeriod(event.target.value==='month'?'month':'week')}>
      <option value="week">Weekly</option>

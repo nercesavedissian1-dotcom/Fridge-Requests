@@ -132,7 +132,9 @@ def summary_export():
   except (ValueError,OverflowError):
    return jsonify(error='Select a Monday to start the week.'),400
 
- branch='Bourj Hammoud'
+ branch=request.args.get('branch','Bourj Hammoud')
+ if branch not in BRANCHES:
+  return jsonify(error='Select a valid branch.'),400
  with connect() as c:
   requests=list(c.execute('SELECT createdAt,decidedAt,status,items FROM requests WHERE branch=?',(branch,)))
   collections=list(c.execute('SELECT createdAt,items FROM collections WHERE branch=?',(branch,)))
@@ -193,7 +195,8 @@ def summary_export():
   for column,width in zip('ABCD',(23,36,20,16)):
    ws.column_dimensions[column].width=width
 
- filename='bourj-hammoud-monthly-summary.xlsx' if monthly else f'bourj-hammoud-weekly-summary-{week}.xlsx'
+ branch_slug=branch.lower().replace(' ','-')
+ filename=f'{branch_slug}-monthly-summary.xlsx' if monthly else f'{branch_slug}-weekly-summary-{week}.xlsx'
  output=io.BytesIO()
  wb.save(output)
  output.seek(0)
