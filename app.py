@@ -1,4 +1,8 @@
 import io,json,os,secrets,sqlite3,hmac
+from contextlib import closing
+from shutil import copyfileobj
+from tempfile import SpooledTemporaryFile,TemporaryDirectory
+from time import monotonic
 from pathlib import Path
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
@@ -114,6 +118,42 @@ def export():
    for col in ws.columns:ws.column_dimensions[col[0].column_letter].width=26
  output=io.BytesIO();wb.save(output);output.seek(0)
  return send_file(output,as_attachment=True,download_name='branch-requests.xlsx',mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',max_age=0)
+
+@app.get('/api/backup')
+def download_backup():
+ if not session.get('owner'):
+  return jsonify(error='Owner login required.'),401
+
+ deadline=monotonic()+20
+ def check_time(status,remaining,total):
+  if remaining and monotonic()>deadline:
+   raise TimeoutError('SQLite backup did not finish in time')
+
+ # SQLite's backup API includes committed data from the WAL. Do not copy requests.db directly.
+ output=SpooledTemporaryFile(max_size=1024*1024,mode='w+b')
+ try:
+  with TemporaryDirectory(prefix='branch-pantry-backup-') as temp:
+   snapshot=Path(temp)/'backup.sqlite3'
+   source_uri=DB.resolve().as_uri()+'?mode=ro'
+   with closing(sqlite3.connect(source_uri,uri=True,timeout=2)) as source, closing(sqlite3.connect(snapshot)) as dest:
+    source.backup(dest,pages=128,progress=check_time,sleep=0.05)
+    dest.execute('PRAGMA journal_mode=DELETE')
+   with snapshot.open('rb') as snapshot_file:
+    copyfileobj(snapshot_file,output)
+  output.seek(0)
+  stamp=datetime.now(ZoneInfo('UTC')).strftime('%Y-%m-%d_%H%M%SZ')
+  response=send_file(output,as_attachment=True,download_name=f'branch-pantry-backup-{stamp}.sqlite3',
+   mimetype='application/octet-stream',conditional=False,etag=False)
+  response.headers['Cache-Control']='private, no-store'
+  response.headers['X-Content-Type-Options']='nosniff'
+  return response
+ except (OSError,sqlite3.Error):
+  output.close()
+  app.logger.warning('Could not generate Branch Pantry backup',exc_info=True)
+  response=jsonify(error='Could not create the backup. Please try again.')
+  response.headers['Cache-Control']='private, no-store'
+  return response,503
+
 
 @app.get('/api/summary-export')
 def summary_export():

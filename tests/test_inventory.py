@@ -79,6 +79,34 @@ class ApprovalTests(unittest.TestCase):
   self.setqty(1);refused=self.submit();self.decision(refused,'refuse')
   w=load_workbook(io.BytesIO(self.owner.get('/api/export').data));self.assertEqual(w.sheetnames,self.m.BRANCHES+['Shared Stock','Stock Movements'])
   statuses=[r[9] for r in w['Bayada'].iter_rows(min_row=2,values_only=True)];self.assertIn('Accepted',statuses);self.assertIn('Refused',statuses);self.assertIn('Pending',statuses)
+ def test_backup_is_owner_only_and_preserves_committed_wal_data(self):
+  self.assertEqual(self.public.get('/api/backup').status_code,401)
+  with sqlite3.connect(self.m.DB) as reader:
+   reader.execute('BEGIN')
+   reader.execute('SELECT COUNT(*) FROM requests').fetchone()
+   self.setqty(9)
+   request_id=self.submit()
+   self.assertEqual(self.decision(request_id).status_code,200)
+   saved=self.owner.post('/api/fridge-counts/2026-12-07',json={'counts':{'Water':[21,15]},'revision':0})
+   self.assertEqual(saved.status_code,200)
+   self.assertTrue(Path(str(self.m.DB)+'-wal').exists())
+   with self.owner.get('/api/backup') as response:
+    self.assertEqual(response.status_code,200)
+    self.assertIn('attachment;',response.headers['Content-Disposition'])
+    self.assertIn('.sqlite3',response.headers['Content-Disposition'])
+    self.assertEqual(response.headers['Cache-Control'],'private, no-store')
+    with tempfile.TemporaryDirectory() as restore:
+     snapshot=Path(restore)/'restore.sqlite3'
+     snapshot.write_bytes(response.data)
+     with sqlite3.connect(snapshot) as c:
+      self.assertEqual(c.execute('PRAGMA integrity_check').fetchone(),('ok',))
+      self.assertEqual(c.execute('PRAGMA journal_mode').fetchone(),('delete',))
+      self.assertEqual(c.execute("SELECT quantity FROM inventory WHERE name='Marlboro Red Paper'").fetchone(),(8,))
+      self.assertEqual(c.execute('SELECT status FROM requests WHERE id=?',(request_id,)).fetchone(),('Accepted',))
+      self.assertEqual(c.execute('SELECT COUNT(*) FROM stock_movements WHERE reference=?',(request_id,)).fetchone(),(1,))
+      self.assertEqual(json.loads(c.execute('SELECT counts FROM fridge_counts').fetchone()[0]),{'Water':[21,15]})
+  self.owner.post('/api/logout')
+  self.assertEqual(self.owner.get('/api/backup').status_code,401)
  def test_catalog_and_delivery_retry(self):
   catalog=self.public.get('/api/catalog').json['catalog'];self.assertEqual(sum(map(len,catalog.values())),49)
   self.assertIn('Ice Coffee Red',catalog['Drinks']);self.assertIn('Ice Coffee Black',catalog['Drinks'])
